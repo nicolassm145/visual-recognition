@@ -67,8 +67,10 @@ def main():
     gesture_model.load_state_dict(ck["state"])
     gesture_model.eval()
 
-    # Estado compartilhado entre o callback do MediaPipe e o loop principal
-    latest = {"landmarks": None, "timestamp": 0.0}
+    # Estado compartilhado entre o callback do MediaPipe e o loop principal.
+    # "consumed" impede que o mesmo resultado seja adicionado ao buffer mais de uma vez
+    # entre dois callbacks consecutivos (o loop principal roda mais rápido que o MediaPipe).
+    latest = {"landmarks": None, "landmarks_raw": None, "timestamp": 0.0, "consumed": True}
     lock = threading.Lock()
 
     def on_result(result, output_image, timestamp_ms):
@@ -81,6 +83,7 @@ def main():
             else:
                 latest["landmarks"] = None
                 latest["landmarks_raw"] = None
+            latest["consumed"] = False  # novo resultado disponível
 
     options = mp.tasks.vision.HandLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
@@ -113,17 +116,24 @@ def main():
             landmarker.detect_async(mp_image, timestamp_ms)
 
             with lock:
+                new_result = not latest["consumed"]
                 lm_arr = latest["landmarks"]
-                lm_raw = latest.get("landmarks_raw")
+                lm_raw = latest["landmarks_raw"]
+                if new_result:
+                    latest["consumed"] = True  # marca como consumido agora
 
-            if lm_arr is not None:
+            if new_result:
+                if lm_arr is not None:
+                    draw_landmarks(frame, lm_raw)
+                    buf.append((now, lm_arr))
+                    last_seen = now
+                elif now - last_seen > 0.4:        # mão sumiu: limpa o estado
+                    buf.clear()
+                    recent.clear()
+                    label = ""
+            elif lm_arr is not None:
+                # Ainda aguardando novo callback — só redesenha, não duplica no buffer
                 draw_landmarks(frame, lm_raw)
-                buf.append((now, lm_arr))
-                last_seen = now
-            elif now - last_seen > 0.4:        # mão sumiu: limpa o estado
-                buf.clear()
-                recent.clear()
-                label = ""
 
             while buf and now - buf[0][0] > win:   # mantém só os últimos `win` segundos
                 buf.popleft()
